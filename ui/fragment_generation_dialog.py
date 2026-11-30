@@ -44,7 +44,7 @@ class FragmentGenerationWorker(QThread):
     def run(self):
         temp_frag_path = ""
         try:
-            client = GeminiClient(self.config.api_key)
+            client = GeminiClient(self.config.api_key, self.config.api_base_url)
             char_mgr = CharacterManager(self.project)
 
             src_video = self.project.data.get("src_video_path", "")

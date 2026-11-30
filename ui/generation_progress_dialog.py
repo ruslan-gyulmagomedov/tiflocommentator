@@ -97,7 +97,7 @@ class GeminiGenerationWorker(QThread):
 
     def run(self):
         try:
-            client = GeminiClient(self.config.api_key)
+            client = GeminiClient(self.config.api_key, self.config.api_base_url)
             char_mgr = CharacterManager(self.project)
 
             # 1. Нарезка видео на части, если ещё не нарезано

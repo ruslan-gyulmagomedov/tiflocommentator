@@ -209,24 +209,139 @@ def format_gemini_error(err_str, proxy_hint):
     return f"{real}\n\n{proxy_hint}"
 
 
+def normalize_base_url(url: str) -> str:
+    """Приводит адрес сервера API к виду https://хост/путь.
+
+    Пустая строка означает официальный сервер Google Gemini.
+    Схема по умолчанию — https, хвостовой слеш убирается.
+    """
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "://" not in u:
+        u = "https://" + u
+    return u.rstrip("/")
+
+
+def split_base_url(url: str) -> Tuple[str, str]:
+    """Делит адрес на (хост с путём, схема). Пустой адрес — ("", "")."""
+    from urllib.parse import urlsplit
+    u = normalize_base_url(url)
+    if not u:
+        return "", ""
+    parts = urlsplit(u)
+    host = parts.netloc + parts.path.rstrip("/")
+    return host, (parts.scheme or "https")
+
+
+_http_host = ""
+
+
+def _allow_http_for_host(host: str) -> None:
+    """Разрешает http:// для своего сервера.
+
+    Библиотека google-generativeai сама всегда строит адрес как https://хост,
+    поэтому для локального шлюза (LiteLLM, Ollama-прокси и подобных) схему
+    подставляем точечно: только для нашего хоста и только если она не задана.
+    Официальный адрес Google это не затрагивает.
+    """
+    global _http_host
+    if not host or host == _http_host:
+        return
+    _http_host = host
+    import importlib
+
+    def patch_class(cls) -> bool:
+        orig_init = cls.__init__
+        if getattr(orig_init, "_tiflo_http_patch", False):
+            return False
+
+        def patched_init(self, *args, **kwargs):
+            if kwargs.get("host") == _http_host and "url_scheme" not in kwargs:
+                kwargs["url_scheme"] = "http"
+            return orig_init(self, *args, **kwargs)
+
+        patched_init._tiflo_http_patch = True
+        cls.__init__ = patched_init
+        return True
+
+    for service in ("generative_service", "file_service", "model_service",
+                    "cache_service", "permission_service"):
+        try:
+            module = importlib.import_module(
+                f"google.ai.generativelanguage_v1beta.services.{service}.transports"
+            )
+        except Exception:
+            continue
+        for attr in dir(module):
+            if attr.endswith("RestTransport"):
+                patch_class(getattr(module, attr))
+
+
+def _bypass_proxy_for_local(host: str) -> None:
+    """Исключает локальный адрес из системного прокси.
+
+    Иначе запрос к шлюзу на этой же машине уйдёт через прокси и не дойдёт.
+    """
+    if host.startswith("["):
+        name = host[1:host.find("]")] if "]" in host else host
+    else:
+        name = host.split(":")[0]
+    if name not in ("localhost", "127.0.0.1", "::1"):
+        return
+    for var in ("NO_PROXY", "no_proxy"):
+        current = os.environ.get(var, "")
+        parts = [p.strip() for p in current.split(",") if p.strip()]
+        if name not in parts:
+            parts.append(name)
+        os.environ[var] = ",".join(parts)
+
+
+def build_client_options(base_url: str) -> Optional[Dict[str, Any]]:
+    """Готовит client_options для genai.configure с учётом своего сервера.
+
+    Возвращает None для официального сервера Google — тогда настройки не
+    трогаются вовсе.
+    """
+    host, scheme = split_base_url(base_url)
+    if not host:
+        return None
+    if scheme == "http":
+        _allow_http_for_host(host)
+    _bypass_proxy_for_local(host)
+    return {"api_endpoint": host}
+
+
 class GeminiClient:
     """Клиент для взаимодействия с Google Gemini API."""
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, base_url: str = ""):
         self.api_key = api_key.strip()
+        self.base_url = normalize_base_url(base_url)
         self.last_error = ""
         from core.proxy_manager import ensure_proxy_configured
         ensure_proxy_configured()
 
         if self.api_key:
-            genai.configure(api_key=self.api_key, transport="rest")
+            self._configure()
 
-    def set_api_key(self, api_key: str):
+    def _configure(self):
+        """Передаёт ключ и свой адрес сервера в библиотеку Gemini."""
+        options = build_client_options(self.base_url)
+        if options is None:
+            genai.configure(api_key=self.api_key, transport="rest")
+        else:
+            genai.configure(api_key=self.api_key, transport="rest",
+                            client_options=options)
+
+    def set_api_key(self, api_key: str, base_url: Optional[str] = None):
         self.api_key = api_key.strip()
+        if base_url is not None:
+            self.base_url = normalize_base_url(base_url)
         from core.proxy_manager import ensure_proxy_configured
         ensure_proxy_configured()
         if self.api_key:
-            genai.configure(api_key=self.api_key, transport="rest")
+            self._configure()
 
     def fetch_available_models(self) -> Tuple[List[str], List[str]]:
         """
@@ -298,7 +413,7 @@ class GeminiClient:
         ensure_proxy_configured()
 
         if progress_callback:
-            progress_callback(f"Загрузка файла {os.path.basename(filepath)} в Google Gemini...")
+            progress_callback(f"Загрузка файла {os.path.basename(filepath)} на сервер API...")
 
         try:
             uploaded_file = genai.upload_file(path=filepath)
@@ -316,7 +431,12 @@ class GeminiClient:
         if progress_callback:
             progress_callback("Файл передан. Ожидание индексации видео моделью...")
 
-        while uploaded_file.state.name == "PROCESSING":
+        def file_state_name():
+            """Состояние файла. Шлюзы могут не присылать его вовсе."""
+            state = getattr(uploaded_file, "state", None)
+            return (getattr(state, "name", "") or "") if state is not None else ""
+
+        while file_state_name() == "PROCESSING":
             time.sleep(2)
             try:
                 uploaded_file = genai.get_file(uploaded_file.name)
@@ -330,8 +450,9 @@ class GeminiClient:
                     )) from e
                 raise
 
-        if uploaded_file.state.name == "FAILED":
-            raise RuntimeError(f"Ошибка обработки видео в Google Gemini File API: {uploaded_file.error.message}")
+        if file_state_name() == "FAILED":
+            err = getattr(getattr(uploaded_file, "error", None), "message", "") or "без описания"
+            raise RuntimeError(f"Ошибка обработки видео в File API: {err}")
 
         if progress_callback:
             progress_callback("Видео успешно проиндексировано.")

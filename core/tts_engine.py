@@ -260,7 +260,7 @@ class TTSService:
         elif engine_type == "gemini":
             if not self.gemini_client:
                 from core.gemini_client import GeminiClient
-                self.gemini_client = GeminiClient(self.config.api_key)
+                self.gemini_client = GeminiClient(self.config.api_key, self.config.api_base_url)
             success = self.gemini_client.synthesize_speech(
                 text=text,
                 output_wav_path=raw_wav_path,

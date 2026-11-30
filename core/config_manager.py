@@ -15,6 +15,7 @@ class ConfigManager:
     DEFAULT_CONFIG = {
         "Gemini": {
             "api_key": "",
+            "api_base_url": "",
             "model": "gemini-2.5-flash",
             "tts_model": "gemini-3.1-flash-tts-preview",
             "tts_voice": "Puck",
@@ -147,6 +148,15 @@ class ConfigManager:
     @api_key.setter
     def api_key(self, value: str):
         self.config.set("Gemini", "api_key", str(value).strip())
+
+    @property
+    def api_base_url(self) -> str:
+        """Свой адрес сервера API. Пусто — официальный Google Gemini."""
+        return self.config.get("Gemini", "api_base_url", fallback="").strip()
+
+    @api_base_url.setter
+    def api_base_url(self, value: str):
+        self.config.set("Gemini", "api_base_url", str(value).strip())
 
     @property
     def gemini_model(self) -> str:

@@ -60,24 +60,54 @@ class SettingsDialog(QDialog):
         layout_gemini = QVBoxLayout(tab_gemini)
         form_gemini = QFormLayout()
 
+        self.txt_api_base_url = QLineEdit(self)
+        self.txt_api_base_url.setPlaceholderText("Пусто — официальный сервер Google Gemini")
+        self.txt_api_base_url.setAccessibleName("Адрес сервера API: свой сервер вместо Google Gemini")
+        self.txt_api_base_url.setAccessibleDescription(
+            "Оставьте поле пустым для официального сервера Google Gemini. "
+            "Введите адрес своего сервера, если пользуетесь шлюзом или другим "
+            "поставщиком с API, совместимым с Gemini. Схему http:// или https:// "
+            "указывать можно, без схемы подставится https."
+        )
+        form_gemini.addRow("Адрес сервера API:", self.txt_api_base_url)
+
+        self.lbl_api_hint = QLabel(
+            "Пусто — Google. Свой адрес нужен для шлюза (LiteLLM, прокси, "
+            "корпоративный сервер). Шлюз должен поддерживать загрузку файлов "
+            "Gemini File API, иначе видео не отправится. Модели можно вписать "
+            "вручную, не загружая список.", self
+        )
+        self.lbl_api_hint.setWordWrap(True)
+        self.lbl_api_hint.setAccessibleName("Подсказка про адрес сервера API")
+        form_gemini.addRow("", self.lbl_api_hint)
+
         self.txt_api_key = QLineEdit(self)
         self.txt_api_key.setEchoMode(QLineEdit.PasswordEchoOnEdit)
         self.txt_api_key.setAccessibleName("API ключ Google AI Studio")
-        self.txt_api_key.setAccessibleDescription("Введите ваш ключ Google Gemini API")
+        self.txt_api_key.setAccessibleDescription("Введите ваш ключ Google Gemini API или ключ своего сервера")
         form_gemini.addRow("API-ключ Gemini:", self.txt_api_key)
 
         self.btn_fetch_models = QPushButton("Загрузить список моделей", self)
         self.btn_fetch_models.setAccessibleName("Кнопка Загрузить список моделей Gemini")
-        self.btn_fetch_models.setAccessibleDescription("Запрашивает актуальный список доступных моделей с серверов Google")
+        self.btn_fetch_models.setAccessibleDescription("Запрашивает список доступных моделей с указанного сервера API: по умолчанию Google, либо свой шлюз")
         self.btn_fetch_models.clicked.connect(self.fetch_gemini_models)
         form_gemini.addRow("", self.btn_fetch_models)
 
         self.combo_comment_model = QComboBox(self)
-        self.combo_comment_model.setAccessibleName("Выбор модели для создания тифлокомментариев")
+        self.combo_comment_model.setEditable(True)
+        self.combo_comment_model.setAccessibleName("Модель для создания тифлокомментариев")
+        self.combo_comment_model.setAccessibleDescription(
+            "Выберите модель из списка или впишите её имя вручную, если вашего "
+            "поставщика нет в списке Google"
+        )
         form_gemini.addRow("Модель для комментирования:", self.combo_comment_model)
 
         self.combo_tts_model = QComboBox(self)
-        self.combo_tts_model.setAccessibleName("Выбор модели Gemini для синтеза речи")
+        self.combo_tts_model.setEditable(True)
+        self.combo_tts_model.setAccessibleName("Модель для синтеза речи Gemini TTS")
+        self.combo_tts_model.setAccessibleDescription(
+            "Выберите модель озвучки из списка или впишите её имя вручную"
+        )
         form_gemini.addRow("Модель Gemini TTS:", self.combo_tts_model)
 
         self.combo_tts_voice = QComboBox(self)
@@ -325,6 +355,7 @@ class SettingsDialog(QDialog):
     def load_current_settings(self):
         # Gemini
         self.txt_api_key.setText(self.config.api_key)
+        self.txt_api_base_url.setText(self.config.api_base_url)
         cur_model = self.config.gemini_model
         if cur_model:
             self.combo_comment_model.addItem(cur_model)
@@ -384,8 +415,9 @@ class SettingsDialog(QDialog):
 
     def fetch_gemini_models(self):
         key = self.txt_api_key.text().strip()
+        base_url = self.txt_api_base_url.text().strip()
         if not key:
-            QMessageBox.warning(self, "Внимание", "Пожалуйста, сначала введите API-ключ Google Gemini.")
+            QMessageBox.warning(self, "Внимание", "Пожалуйста, сначала введите API-ключ.")
             return
 
         # Применяем настройки прокси перед запросом
@@ -394,27 +426,45 @@ class SettingsDialog(QDialog):
         apply_proxy_settings(mode, custom_proxy)
 
         try:
-            client = GeminiClient(key)
+            client = GeminiClient(key, base_url)
             text_models, tts_models = client.fetch_available_models()
 
             if not text_models:
                 QMessageBox.warning(self, "Результат", "Не найдено доступных моделей для данного ключа.")
                 return
 
+            saved_comment = self.combo_comment_model.currentText().strip()
+            saved_tts = self.combo_tts_model.currentText().strip()
+
             self.combo_comment_model.clear()
             for m in text_models:
                 self.combo_comment_model.addItem(m)
+            if saved_comment and self.combo_comment_model.findText(saved_comment) < 0:
+                self.combo_comment_model.addItem(saved_comment)
+            if saved_comment:
+                self.combo_comment_model.setCurrentText(saved_comment)
 
             self.combo_tts_model.clear()
             for m in tts_models:
                 self.combo_tts_model.addItem(m)
+            if saved_tts and self.combo_tts_model.findText(saved_tts) < 0:
+                self.combo_tts_model.addItem(saved_tts)
+            if saved_tts:
+                self.combo_tts_model.setCurrentText(saved_tts)
 
+            where = base_url or "серверов Google Gemini"
             QMessageBox.information(
                 self, "Успешно",
-                f"Загружен актуальный список моделей с серверов Google Gemini:\nМоделей для комментирования: {len(text_models)}\nМоделей для TTS: {len(tts_models)}"
+                f"Загружен список моделей с {where}:\n"
+                f"Моделей для комментирования: {len(text_models)}\n"
+                f"Моделей для TTS: {len(tts_models)}"
             )
         except Exception as e:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось получить список моделей:\n{e}")
+            hint = ""
+            if base_url:
+                hint = ("\n\nСвой сервер может не отдавать список моделей. "
+                        "Тогда впишите имя модели в поле вручную.")
+            QMessageBox.critical(self, "Ошибка", f"Не удалось получить список моделей:\n{e}{hint}")
 
     def play_gemini_voice_sample(self):
         """Воспроизводит WAV-образец звучания выбранного голоса Gemini TTS."""
@@ -458,6 +508,7 @@ class SettingsDialog(QDialog):
         SAPI5Engine.stop_preview()
         # Gemini
         self.config.api_key = self.txt_api_key.text().strip()
+        self.config.api_base_url = self.txt_api_base_url.text().strip()
         if self.combo_comment_model.currentText():
             self.config.gemini_model = self.combo_comment_model.currentText()
         if self.combo_tts_model.currentText():
