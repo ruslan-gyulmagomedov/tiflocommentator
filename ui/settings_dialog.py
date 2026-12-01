@@ -20,6 +20,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 import os
 from core.tts_engine import SAPI5Engine
 from core.gemini_client import GeminiClient
+from core.openai_client import OpenAICompatibleClient
 from core.proxy_manager import apply_proxy_settings, get_proxy_status_description
 from core.app_paths import get_voice_samples_dir
 from ui.accessible_slider import AccessibleSmoothSlider, STEP_BUTTON_STYLE, STEP_LABEL_STYLE
@@ -60,6 +61,17 @@ class SettingsDialog(QDialog):
         layout_gemini = QVBoxLayout(tab_gemini)
         form_gemini = QFormLayout()
 
+        self.combo_api_format = QComboBox(self)
+        self.combo_api_format.addItem("Gemini (Google и совместимые)", "gemini")
+        self.combo_api_format.addItem("OpenAI (AnyModel, OpenRouter и подобные)", "openai")
+        self.combo_api_format.setAccessibleName("Формат API сервера")
+        self.combo_api_format.setAccessibleDescription(
+            "Gemini — официальный Google и шлюзы с тем же форматом: видео "
+            "отправляется файлом. OpenAI — AnyModel, OpenRouter и подобные: "
+            "видео разбирается по кадрам и расшифровке речи."
+        )
+        form_gemini.addRow("Формат API:", self.combo_api_format)
+
         self.txt_api_base_url = QLineEdit(self)
         self.txt_api_base_url.setPlaceholderText("Пусто — официальный сервер Google Gemini")
         self.txt_api_base_url.setAccessibleName("Адрес сервера API: свой сервер вместо Google Gemini")
@@ -72,9 +84,10 @@ class SettingsDialog(QDialog):
         form_gemini.addRow("Адрес сервера API:", self.txt_api_base_url)
 
         self.lbl_api_hint = QLabel(
-            "Пусто — Google. Свой адрес нужен для шлюза (LiteLLM, прокси, "
-            "корпоративный сервер). Шлюз должен поддерживать загрузку файлов "
-            "Gemini File API, иначе видео не отправится. Модели можно вписать "
+            "Gemini: пусто — Google, иначе адрес шлюза с Gemini API; шлюз должен "
+            "принимать файлы Gemini File API, иначе видео не отправится. "
+            "OpenAI: адрес вида https://anymodel.org/v1; видео разбирается по "
+            "кадрам и расшифровке речи через тот же ключ. Модели можно вписать "
             "вручную, не загружая список.", self
         )
         self.lbl_api_hint.setWordWrap(True)
@@ -356,6 +369,8 @@ class SettingsDialog(QDialog):
         # Gemini
         self.txt_api_key.setText(self.config.api_key)
         self.txt_api_base_url.setText(self.config.api_base_url)
+        fmt_idx = self.combo_api_format.findData(self.config.api_format)
+        self.combo_api_format.setCurrentIndex(fmt_idx if fmt_idx >= 0 else 0)
         cur_model = self.config.gemini_model
         if cur_model:
             self.combo_comment_model.addItem(cur_model)
@@ -426,7 +441,12 @@ class SettingsDialog(QDialog):
         apply_proxy_settings(mode, custom_proxy)
 
         try:
-            client = GeminiClient(key, base_url)
+            if self.combo_api_format.currentData() == "openai":
+                client = OpenAICompatibleClient(key, base_url,
+                                                ffmpeg_path=self.config.ffmpeg_path,
+                                                ffprobe_path=self.config.ffprobe_path)
+            else:
+                client = GeminiClient(key, base_url)
             text_models, tts_models = client.fetch_available_models()
 
             if not text_models:
@@ -453,15 +473,24 @@ class SettingsDialog(QDialog):
                 self.combo_tts_model.setCurrentText(saved_tts)
 
             where = base_url or "серверов Google Gemini"
+            if self.combo_api_format.currentData() == "openai":
+                tts_line = ("Озвучка Gemini через этот шлюз недоступна — "
+                            "в окне озвучки остаётся SAPI5.")
+            else:
+                tts_line = f"Моделей для TTS: {len(tts_models)}"
             QMessageBox.information(
                 self, "Успешно",
                 f"Загружен список моделей с {where}:\n"
                 f"Моделей для комментирования: {len(text_models)}\n"
-                f"Моделей для TTS: {len(tts_models)}"
+                f"{tts_line}"
             )
         except Exception as e:
             hint = ""
-            if base_url:
+            if self.combo_api_format.currentData() == "openai":
+                hint = ("\n\nДля AnyModel адрес — https://anymodel.org/v1, "
+                        "ключ — из кабинета AnyModel. Имя модели можно вписать "
+                        "в поле вручную, например pg/gemini-4-argon.")
+            elif base_url:
                 hint = ("\n\nСвой сервер может не отдавать список моделей. "
                         "Тогда впишите имя модели в поле вручную.")
             QMessageBox.critical(self, "Ошибка", f"Не удалось получить список моделей:\n{e}{hint}")
@@ -509,6 +538,7 @@ class SettingsDialog(QDialog):
         # Gemini
         self.config.api_key = self.txt_api_key.text().strip()
         self.config.api_base_url = self.txt_api_base_url.text().strip()
+        self.config.api_format = self.combo_api_format.currentData() or "gemini"
         if self.combo_comment_model.currentText():
             self.config.gemini_model = self.combo_comment_model.currentText()
         if self.combo_tts_model.currentText():

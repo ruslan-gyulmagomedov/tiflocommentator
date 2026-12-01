@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 
-from core.gemini_client import GeminiClient, parse_time_to_seconds
+from core.ai_client import create_ai_client
+from core.gemini_client import parse_time_to_seconds
 from core.character_manager import CharacterManager
 from core.video_splitter import extract_video_fragment
 
@@ -44,7 +45,7 @@ class FragmentGenerationWorker(QThread):
     def run(self):
         temp_frag_path = ""
         try:
-            client = GeminiClient(self.config.api_key, self.config.api_base_url)
+            client = create_ai_client(self.config)
             char_mgr = CharacterManager(self.project)
 
             src_video = self.project.data.get("src_video_path", "")
@@ -102,7 +103,10 @@ class FragmentGenerationWorker(QThread):
                     return
                 self.progress_updated.emit({"percent": 50, "message": msg})
 
-            gen_cb("Загрузка видеофрагмента в Google Gemini...")
+            if (getattr(self.config, "api_format", "gemini") or "gemini").lower() == "openai":
+                gen_cb("Разбор фрагмента по кадрам и расшифровке речи...")
+            else:
+                gen_cb("Загрузка видеофрагмента в Google Gemini...")
 
             res_data = client.generate_commentary_for_fragment(
                 fragment_file_path=temp_frag_path,
@@ -183,10 +187,13 @@ class FragmentGenerationProgressDialog(QDialog):
         self.start_sec = start_sec
         self.end_sec = end_sec
         self.fragment_prompt = fragment_prompt
+        self.provider_label = ("OpenAI-совместимый сервер"
+                               if (getattr(config, "api_format", "gemini") or "").lower() == "openai"
+                               else "Google Gemini")
         self.is_completed = False
         self.result_info = {}
 
-        self.setWindowTitle("Комментирование выделенного фрагмента — Google Gemini")
+        self.setWindowTitle(f"Комментирование выделенного фрагмента — {self.provider_label}")
         self.setAccessibleName("Окно прогресса анализа выделенного фрагмента видео")
         self.setWindowModality(Qt.WindowModal)
         self.resize(600, 260)
@@ -199,7 +206,7 @@ class FragmentGenerationProgressDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        self.lbl_title = QLabel("🤖 Анализ выделенного фрагмента в Gemini", self)
+        self.lbl_title = QLabel(f"🤖 Анализ выделенного фрагмента, сервер: {self.provider_label}", self)
         self.lbl_title.setStyleSheet("font-size: 15px; font-weight: bold; color: #00FFCC;")
         layout.addWidget(self.lbl_title)
 

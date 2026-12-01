@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, Signal, Slot, QTimer
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 
-from core.gemini_client import GeminiClient
+from core.ai_client import create_ai_client
 from core.character_manager import CharacterManager
 from core.video_splitter import split_video_into_chunks, repair_legacy_chunk_timing
 
@@ -97,7 +97,7 @@ class GeminiGenerationWorker(QThread):
 
     def run(self):
         try:
-            client = GeminiClient(self.config.api_key, self.config.api_base_url)
+            client = create_ai_client(self.config)
             char_mgr = CharacterManager(self.project)
 
             # 1. Нарезка видео на части, если ещё не нарезано
@@ -107,7 +107,7 @@ class GeminiGenerationWorker(QThread):
                     "percent": 0,
                     "message": "Нарезка исходного видео на части без перекодировки...",
                     "done_text": "Инициализация проекта...",
-                    "curr_text": "Нарезка видеофайла на фрагменты для модели Gemini...",
+                    "curr_text": "Нарезка видеофайла на части для анализа...",
                     "rem_text": "Анализ видеофрагментов и генерация тифлокомментариев"
                 })
 
@@ -240,7 +240,10 @@ class GeminiGenerationWorker(QThread):
                             self.generation_cancelled.emit()
                             return
 
-                        gen_cb("Загрузка видеофайла в Google Gemini...")
+                        if (getattr(self.config, "api_format", "gemini") or "gemini").lower() == "openai":
+                            gen_cb("Разбор части по кадрам и расшифровке речи...")
+                        else:
+                            gen_cb("Загрузка видеофайла в Google Gemini...")
 
                         res_data = client.generate_commentary_for_chunk(
                             chunk_file_path=chunk_file,
@@ -335,14 +338,17 @@ class GeminiGenerationProgressDialog(QDialog):
         super().__init__(parent)
         self.project = project
         self.config = config
+        self.provider_label = ("OpenAI-совместимый сервер"
+                               if (getattr(config, "api_format", "gemini") or "").lower() == "openai"
+                               else "Gemini")
         # Номера частей, выбранных для повторной генерации (None — все неготовые)
         self.chunk_indices = list(chunk_indices) if chunk_indices else None
         self.start_time = time.time()
         self.is_completed = False
         self.is_cancelled = False
 
-        self.setWindowTitle(f"Генерация тифлокомментариев Gemini — «{self.project.name}»")
-        self.setAccessibleName("Окно генерации тифлокомментариев с помощью искусственного интеллекта Google Gemini")
+        self.setWindowTitle(f"Генерация тифлокомментариев {self.provider_label} — «{self.project.name}»")
+        self.setAccessibleName(f"Окно генерации тифлокомментариев с помощью искусственного интеллекта, сервер {self.provider_label}")
         self.setAccessibleDescription("Окно подробно отображает текущий шаг анализа видео, сделанные этапы, количество созданных комментариев и оставшиеся части.")
         self.setWindowModality(Qt.WindowModal)
         self.setMinimumWidth(700)
@@ -419,7 +425,7 @@ class GeminiGenerationProgressDialog(QDialog):
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
 
-        lbl_title = QLabel(f"🤖 Генерация тифлокомментариев Gemini: «{self.project.name}»", self)
+        lbl_title = QLabel(f"🤖 Генерация тифлокомментариев {self.provider_label}: «{self.project.name}»", self)
         lbl_title.setStyleSheet("font-size: 16px; font-weight: bold; color: #00FFFF;")
         lbl_title.setAccessibleName(f"Генерация тифлокомментариев для фильма {self.project.name}")
         layout.addWidget(lbl_title)

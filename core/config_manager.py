@@ -16,6 +16,7 @@ class ConfigManager:
         "Gemini": {
             "api_key": "",
             "api_base_url": "",
+            "api_format": "gemini",
             "model": "gemini-2.5-flash",
             "tts_model": "gemini-3.1-flash-tts-preview",
             "tts_voice": "Puck",
@@ -157,6 +158,17 @@ class ConfigManager:
     @api_base_url.setter
     def api_base_url(self, value: str):
         self.config.set("Gemini", "api_base_url", str(value).strip())
+
+    @property
+    def api_format(self) -> str:
+        """Формат своего сервера: gemini или openai."""
+        v = (self.config.get("Gemini", "api_format", fallback="gemini") or "").strip().lower()
+        return v if v in ("gemini", "openai") else "gemini"
+
+    @api_format.setter
+    def api_format(self, value: str):
+        v = (str(value) or "").strip().lower()
+        self.config.set("Gemini", "api_format", v if v in ("gemini", "openai") else "gemini")
 
     @property
     def gemini_model(self) -> str:

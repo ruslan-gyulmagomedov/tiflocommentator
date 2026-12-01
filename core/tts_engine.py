@@ -258,6 +258,10 @@ class TTSService:
                 volume=self.config.sapi5_volume
             )
         elif engine_type == "gemini":
+            if (getattr(self.config, "api_format", "gemini") or "gemini").lower() == "openai":
+                self.last_error = ("Озвучка Gemini TTS недоступна через "
+                                   "OpenAI-совместимый шлюз. Выберите SAPI5.")
+                return False
             if not self.gemini_client:
                 from core.gemini_client import GeminiClient
                 self.gemini_client = GeminiClient(self.config.api_key, self.config.api_base_url)
